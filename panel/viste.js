@@ -126,13 +126,13 @@ export const chatDi = (b) => {
 /** Dove porta un clic su un agente: la chat del suo bot `b`. La casa di un bot senza una sessione aperta vale solo per un agente che non ha un terminale suo. */
 export const versoAgente = (a, b) => (b && (b.sessione || !a.terminale) && chatDi(b)) || { percorso: a.cartella, terminale: a.terminale, ...(a.server ? { server: a.server } : {}) }
 /** Le schede chat aperte di un bot, quando c'è davvero da scegliere. */
-export const haSceltaChat = (b) => Boolean(b && b.id && (Array.isArray(b.chat) ? chatDi(b) : b.chat || chatDi(b)) && Array.isArray(b.chatTabs) && b.chatTabs.length > 1)
+export const haSceltaChat = (b) => Boolean(b && b.id && !b.server?.vecchio && (Array.isArray(b.chat) ? chatDi(b) : b.chat || chatDi(b)) && Array.isArray(b.chatTabs) && b.chatTabs.length > 1)
 /** Il bersaglio per aprire una precisa scheda chat di un bot. */
 export const bersaglioChat = (b, chat) => ({ percorso: null, terminale: null, ...(b?.server?.via ? { server: b.server.via } : {}), ...(b?.id ? { bot: b.id } : {}), chat })
 /** L'attributo che apre il chooser delle schede chat sul bottone/azione che già apre la chat del bot. */
-export const azScegliChat = (b) => (haSceltaChat(b) ? ` data-chat-scelta="${e(b.id)}" aria-haspopup="menu" aria-expanded="false"` : '')
+export const azScegliChat = (b) => (haSceltaChat(b) || (b?.id && (b?.server?.via || b?.serverVia)) ? ` data-chat-scelta="${e(b.id)}" aria-haspopup="menu" aria-expanded="false"` : '')
 /** Vero quando un clic su un agente finisce davvero sulla chat del suo bot (e quel bot ha più schede aperte). */
-export const vaAllaChat = (a, b) => Boolean(b && (b.sessione || !a.terminale) && chatDi(b) && haSceltaChat(b))
+export const vaAllaChat = (a, b) => Boolean(b && (b.sessione || !a.terminale) && chatDi(b) && (haSceltaChat(b) || b.server?.via))
 
 // ---------- intestazione: un avviso solo quando una fonte è ferma ----------
 /**
@@ -686,6 +686,7 @@ export function flusso(q, ora) {
       chat: chatDi(b),
       chatTabs: b.chatTabs,
       server: b.server ? b.server.nome : '',
+      serverVia: b.server?.via || '',
       ctx: CTX.diBot(q, b),
       previsto: false,
       stato: statoBot(b),

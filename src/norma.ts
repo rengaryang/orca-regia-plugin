@@ -723,6 +723,41 @@ export function botUnici(bots: Grezzo[]): Grezzo[] {
 /** Chi ha scritto un messaggio, da come comincia. Vuoto: non si sa. */
 const firmaDi = (m: Grezzo): string => EDIZIONE.firme?.find((f) => String(m.body ?? '').startsWith(f.inizio))?.nome ?? ''
 
+/** Solo gli agenti aperti nella casa esatta del bot; la cronologia dà i titoli, non l'appartenenza al menu. */
+export function chatTabsDellaCasa(rigaCasa: Grezzo, chat: Grezzo[], casa = ''): NonNullable<Bot['chatTabs']> {
+  const chatHome = chat.find((c) => c?.home === true && c.id)
+  const viste = new Set<string>()
+  return ((rigaCasa?.agents ?? []) as Grezzo[])
+    .filter((a) => {
+      if (a?.activity?.childOf || a?.activity?.foldedChild === true) return false
+      if (a?.activity?.listed === true || a?.structuredHostOwned === true) return true
+      const id = typeof a?.orcaSessionId === 'string' ? a.orcaSessionId : ''
+      const pane = typeof a?.paneKey === 'string' ? a.paneKey : ''
+      return a?.parentPaneKey == null &&
+        /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) &&
+        a?.address === `orca_session_id:${id}` &&
+        pane.startsWith(`structured-agent-session-${id}:`) &&
+        /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(pane.slice(`structured-agent-session-${id}:`.length))
+    })
+    .map((a) => {
+      const diretto = String(a?.orcaSessionId ?? '').trim()
+      const indirizzo = typeof a?.address === 'string' ? a.address : ''
+      const id = diretto || (indirizzo.startsWith('orca_session_id:') ? indirizzo.slice('orca_session_id:'.length).trim() : '')
+      if (!id) return null
+      const riga = chat.find((c) => String(c?.id ?? '') === id)
+      const home = riga?.home === true || (chatHome ? String(chatHome.id) === id : false)
+      const titolo = home ? 'Home' : corto(String(riga?.title ?? a.activity?.title ?? a.conversationName ?? 'Chat'), 90, casa)
+      return { id, titolo, home, stato: statoAgente(a.activity?.status ?? a.state) }
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x))
+    .filter((x) => {
+      if (viste.has(x.id)) return false
+      viste.add(x.id)
+      return true
+    })
+    .sort((a, b) => Number(b.home) - Number(a.home))
+}
+
 export function normaCli(grezza: CliGrezza, casa = ''): ParteCli {
   const grezzi = botUnici(grezza.bots ?? [])
   // Due bot con lo stesso nome su computer diversi si confonderebbero (il nome lega schede, sessioni e voci): quello
@@ -808,29 +843,13 @@ export function normaCli(grezza: CliGrezza, casa = ''): ParteCli {
       [...(lista ?? [])].sort((a, b) => (pesoAgente[a.stato] ?? 5) - (pesoAgente[b.stato] ?? 5) || (b.da ?? -1) - (a.da ?? -1))[0]
     const sessione = scegliAgente(casaBot?.agenti.filter((a) => !a.worker)) ?? scegliAgente(casaBot?.agenti)
     const chatHome = chat.find((c) => c?.home === true && c.id)
-    // Le schede chat aperte sono gli agenti elencati nella casa del bot, non tutte le chat storiche di `bot chats`.
+    // `worktree ps` sul server abbinato può omettere sia `activity.listed` sia `structuredHostOwned`
+    // per una chat ripristinata. In quel caso l'identità della scheda strutturata deve coincidere in
+    // `paneKey`, `address` e `orcaSessionId`, e non deve essere figlia di un'altra scheda.
+    // `bot chats` contiene anche vecchie chat con `closed: false`, quindi resta solo una fonte di titoli.
     const idxCasa = casaBot ? schede.indexOf(casaBot) : -1
     const rigaCasa: Grezzo = idxCasa >= 0 ? grezza.schede?.[idxCasa] : undefined
-    const viste = new Set<string>()
-    const chatTabs = ((rigaCasa?.agents ?? []) as Grezzo[])
-      .filter((a) => a?.activity?.listed === true && !a.activity?.childOf && a.activity?.foldedChild !== true)
-      .map((a) => {
-        const diretto = String(a?.orcaSessionId ?? '').trim()
-        const indirizzo = typeof a?.address === 'string' ? a.address : ''
-        const id = diretto || (indirizzo.startsWith('orca_session_id:') ? indirizzo.slice('orca_session_id:'.length).trim() : '')
-        if (!id) return null
-        const riga = chat.find((c) => String(c?.id ?? '') === id)
-        const home = riga?.home === true || (chatHome ? String(chatHome.id) === id : false)
-        const titolo = home ? 'Home' : corto(String(riga?.title ?? a.activity?.title ?? a.conversationName ?? 'Chat'), 90, casa)
-        return { id, titolo, home, stato: statoAgente(a.activity?.status ?? a.state) }
-      })
-      .filter((x): x is NonNullable<typeof x> => Boolean(x))
-      .filter((x) => {
-        if (viste.has(x.id)) return false
-        viste.add(x.id)
-        return true
-      })
-      .sort((a, b) => Number(b.home) - Number(a.home))
+    const chatTabs = chatTabsDellaCasa(rigaCasa, chat, casa)
     return {
       id: String(b.id),
       nome,

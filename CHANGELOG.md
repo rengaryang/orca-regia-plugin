@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.3 — 2026-12-20
+
+### Fixed
+
+- **Remote bot chat tabs in Overview.** A click on a paired bot now reads its open structured chat tabs on demand, even while periodic paired-server reads are off. The menu uses workspace and session identities rather than historical chat records, so older conversations are not mistaken for open tabs.
+- **Selecting a remote chat on Mac.** Regia opens the verified paired workspace, checks the focused workspace, and uses Orca's local accessibility controls to click the uniquely named chat tab. Localized Home labels and descriptions attached to tab names are recognized. When Orca exposes no selected state, Regia reports the click without claiming visible selection.
+- **Stable chat chooser.** Local and remote menus stay within narrow panels, keep their position during refresh and resize, and avoid interference from hover hints. Duplicate tab titles are refused when they cannot be identified safely.
+
 ## 0.13.2 — 2026-12-18
 
 ### Fixed

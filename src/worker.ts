@@ -10,8 +10,8 @@
 // I server Orca abbinati si leggono solo se nel menu «Paired servers» del pannello se ne sceglie uno, o tutti. Quello
 // che riguarda un bot di un server (la domanda riletta, la scelta mandata, la scheda aperta) va a quel server, o niente.
 import type { OrcaWorkerApi } from 'orca/worker'
-import { argomentiApriChatBot, argomentiChiudiTerminale, argomentiDi, argomentiRilasciaOperaio, argomentiSemplice, CASE_BOT, comandiARotazione, dipendenzeVere, eseguibileBuono, espandi, FILE_DI_CASA, ID_BOT, ID_TERMINALE, leggiCliAGiri, leggiFoto, leggiFotoDeiServer, leggiItem, leggiMotore, leggiRegistro, leggiSandbox, leggiSchedeDi, mandaScelta, memoriaCli, memoriaDeposito, SANDBOX, FORSE, type Dipendenze, type Presa } from './fonti'
-import { attesaNuove, botScelteDa, chatDiGruppo, chiaveScelta, DI_CHI_CHIEDE, componi, corto, destinoScelte, fotoDi, messaggioScelta, NOME_SERVER, normaCli, normaDomanda, normaMotore, normaSandbox, orchestratoreTra, proveFinite, quesitiDi, richiestaScelta, schedaPer, schedeApribili, cartellaDi, scelteVive, serverDi, serverLetto, serverSceltoDa, testoAvviso, voceBarra, type FotoBot, type ParteCli } from './norma'
+import { argomentiApriChatBot, argomentiChatBot, argomentiChiudiTerminale, argomentiDi, argomentiRilasciaOperaio, argomentiSemplice, CASE_BOT, comandiARotazione, dipendenzeVere, eseguibileBuono, espandi, FILE_DI_CASA, ID_BOT, ID_TERMINALE, leggiCliAGiri, leggiFoto, leggiFotoDeiServer, leggiItem, leggiMotore, leggiRegistro, leggiSandbox, leggiSchedeDi, mandaScelta, memoriaCli, memoriaDeposito, SANDBOX, FORSE, type Dipendenze, type Presa } from './fonti'
+import { attesaNuove, botScelteDa, chatDiGruppo, chatTabsDellaCasa, chiaveScelta, DI_CHI_CHIEDE, componi, corto, destinoScelte, fotoDi, messaggioScelta, NOME_SERVER, normaCli, normaDomanda, normaMotore, normaSandbox, orchestratoreTra, proveFinite, quesitiDi, richiestaScelta, schedaPer, schedeApribili, cartellaDi, scelteVive, serverDi, serverLetto, serverSceltoDa, testoAvviso, voceBarra, type FotoBot, type ParteCli } from './norma'
 import { RUNS_HIDDEN_KEY, chiaveMessaggioNascosto, normalizzaMessaggiNascosti } from './osa'
 import { LOCAL_HOST } from './revisione'
 import { SPAWNED_HIDDEN_KEY, aggiungiNascosto, applicaNascostiSpawned, esitoRilascio, figliFreschiDiBot, normalizzaNascosti, operaioVivo, rilascioNonForzabile, type EsitoRilascio, type SpawnedHidden } from './spawned'
@@ -19,6 +19,7 @@ import { EDIZIONE } from './edizione'
 import { impostazioniDa, NOME, type Impostazioni } from './opzioni'
 import { creaRevisioneWorker } from './revisioneWorker'
 import { applyScelteLocali, sceltaGia } from './scelteLocali'
+import { focusChatOnMac } from './chatFocus'
 import { creaUsoWorker } from './usoWorker'
 import type { Bersaglio, BotScelte, EsitoScelta, EsitoSpawnedPulizia, EsitoSpawnedRipristino, EsitoSpawnedVoce, Prova, Quadro, SceltaInviata, ServerDiBot, ServerScelto } from './protocol'
 
@@ -845,6 +846,26 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     return aggiorna()
   }
 
+  /** Un clic su un bot remoto legge solo le sue schede e i titoli, anche con «Paired servers: off». */
+  async function schedeChatRemote(chiesta: unknown): Promise<{ ok: boolean; tabs?: ReturnType<typeof chatTabsDellaCasa>; homeId?: string; server?: string; botName?: string; message?: string }> {
+    const id = typeof (chiesta as any)?.bot === 'string' ? (chiesta as any).bot : ''
+    const rigaBot = ID_BOT.test(id) ? memoria.grezza?.bots?.find((b: any) => String(b?.id) === id) : null
+    const server = rigaBot ? serverDi(rigaBot)?.via : null
+    const nome = typeof rigaBot?.name === 'string' ? rigaBot.name : ''
+    if (!server || !nome) return { ok: false, message: 'This paired bot is not in the latest bot list: refresh.' }
+    const righe = await leggiSchedeDi(dip, (await leggiImpostazioni()).orca, memoria, server)
+    if (!righe) return { ok: false, message: `The paired server ${server} is not answering.` }
+    const casa = righe.find((w: any) => w?.botHome === true && w?.repo === 'Bots' && w?.bot === nome)
+    if (!casa) return { ok: false, message: `Cannot find ${nome}'s home on ${server}.` }
+    let chats: any[] = []
+    try {
+      const exe = eseguibileBuono(dip, (await leggiImpostazioni()).orca, memoria)
+      const dati = JSON.parse(await dip.lancia(exe, argomentiChatBot(nome, server), 20_000))
+      if (dati?.ok && Array.isArray(dati.result?.chats)) chats = dati.result.chats
+    } catch { /* The open pane IDs remain usable when titles cannot be read. */ }
+    return { ok: true, tabs: chatTabsDellaCasa(casa, chats, dip.casa), homeId: String(casa.worktreeId ?? ''), server, botName: nome }
+  }
+
   async function apri(b: Bersaglio): Promise<{ aperto: boolean; come?: 'terminale' | 'scheda'; motivo?: string }> {
     const nonTrovato = { aperto: false, motivo: 'Cannot find this tab in Orca.' }
     const terminale = typeof b?.terminale === 'string' && /^[\w:.-]{1,120}$/.test(b.terminale) ? b.terminale : null
@@ -866,10 +887,32 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     if (b?.chat !== undefined) {
       if (typeof b.chat !== 'string' || !b.chat.trim() || !nomeBot) return nonTrovato
       try {
+        if (server) {
+          const found = await schedeChatRemote({ bot: idBot })
+          if (!found.ok || !found.homeId || found.server !== server) return { aperto: false, motivo: found.message || 'The paired bot workspace could not be verified.' }
+          const tab = found.tabs?.find((t) => t.id === b.chat)
+          if (!tab) return { aperto: false, motivo: 'This chat is no longer an open tab on the paired server: refresh.' }
+          await orca.host.call('workspace.open', { workspaceId: found.homeId })
+          const focusedWorkspace = await orca.host.call('workspace.readContext', {})
+          if (focusedWorkspace?.workspaceId !== found.homeId) return { aperto: false, motivo: 'Orca did not confirm the paired bot workspace; no tab was clicked.' }
+          const exe = eseguibileBuono(dip, (await leggiImpostazioni()).orca, memoria)
+          const run = async (args: string[]): Promise<any> => {
+            const data = JSON.parse(await dip.lancia(exe, args, 15_000))
+            if (!data?.ok) throw new Error(String(data?.error?.message ?? data?.error?.code ?? 'Orca computer refused'))
+            return data
+          }
+          let focused: Awaited<ReturnType<typeof focusChatOnMac>>
+          try { focused = await focusChatOnMac(run, { title: tab.titolo, home: tab.home, server, bot: found.botName || nomeBot }) }
+          catch (e) { return { aperto: true, come: 'scheda', motivo: `Opened ${nomeBot} on ${server}; ${messaggio(e)}` } }
+          return focused.focused ? { aperto: true, come: 'scheda' } : { aperto: true, come: 'scheda', motivo: `Opened ${nomeBot} on ${server}; ${focused.message || 'select the chat tab there.'}` }
+        }
         const args = argomentiApriChatBot(b.chat, nomeBot, { focus: true, ...(server ? { server } : {}) })
         const exe = eseguibileBuono(dip, (await leggiImpostazioni()).orca, memoria)
         const dati = JSON.parse(await dip.lancia(exe, args, 20_000))
         if (!dati?.ok) return { aperto: false, motivo: String(dati?.error?.message ?? dati?.error?.code ?? 'Orca refused') }
+        // A paired headless server can open the chat but cannot focus a tab in this Mac's window.
+        // `ok` alone is not proof of a visible switch; tell the user what the CLI actually did.
+        if (dati.result?.focused === false) return { aperto: true, come: 'scheda', motivo: `Chat opened on ${server || 'this computer'}, but Orca could not focus its tab. Select it in that workspace.` }
         return { aperto: true, come: 'scheda' }
       } catch (e) {
         return { aperto: false, motivo: messaggio(e) }
@@ -1170,6 +1213,7 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     return tutto()
   })
   orca.panels.handle('regia.apri', (bersaglio) => apri(bersaglio))
+  orca.panels.handle('regia.chatTabs', (chiesta) => schedeChatRemote(chiesta))
   // Pulizia esplicita degli agenti finiti di un bot (SPAWNED) e ripristino di quelli nascosti in Regia.
   orca.panels.handle('regia.spawned.pulisci', (chiesta) => pulisciSpawned(chiesta))
   orca.panels.handle('regia.spawned.ripristina', (chiesta) => ripristinaSpawned(chiesta))

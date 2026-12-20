@@ -357,25 +357,40 @@ test('regia.apri with a chat opens that exact tab through the explicit write com
   assert.equal(scritture.length, 1)
 })
 
-test('regia.apri with a chat on a paired server passes --environment and focuses that tab there', async () => {
+test('remote chat click reads the bot home with paired servers off, opens it, then clicks the exact localized Mac tab', async () => {
   const fx = fixture()
+  let locked = false
   const { worker, host, scritture } = await monta(fx, {}, {}, (dip) => {
     const base = dip.lancia
+    let clicked = false
     dip.lancia = async (e, a, s) => {
       if (a[0] === 'bot' && a[1] === 'list' && !a.includes('--environment')) {
         const res = JSON.parse(await base(e, a, s))
         res.result.bots = res.result.bots.map((b: any) => (b.id === BOTS.atlas.id ? { ...b, server: { name: 'hub', on: 'hub' } } : b))
         return JSON.stringify(res)
       }
+      if (a.join(' ') === 'worktree ps --limit 300 --environment hub --json') return JSON.stringify({ ok: true, result: { worktrees: [{ worktreeId: 'folder:atlas-hub', repo: 'Bots', bot: 'Atlas', botHome: true, agents: [{ orcaSessionId: CHAT_ID, address: `orca_session_id:${CHAT_ID}`, structuredHostOwned: true, state: 'done' }] }] } })
+      if (a.join(' ') === 'bot chats --bot Atlas --all --environment hub --json') return JSON.stringify({ ok: true, result: { chats: [{ id: CHAT_ID, title: 'Home', home: true }] } })
+      if (a[0] === 'computer' && a[1] === 'list-windows') return locked ? JSON.stringify({ ok: false, error: { code: 'screen_locked', message: 'The Mac screen is locked.' } }) : JSON.stringify({ ok: true, result: { windows: [{ id: 17, app: { bundleId: 'com.stablyai.orca' }, isMinimized: false }] } })
+      if (a[0] === 'computer' && a[1] === 'get-app-state') return JSON.stringify({ ok: true, result: { snapshot: { treeText: `0 window Orca\n1 container hub Atlas\n985 sortable 主聊天, 主聊天：bot 的主要对话。它的记忆、自动化以及他人的请求都会汇集到这里${clicked ? '\nThe focused UI element is 985 sortable 主聊天, 主聊天：bot 的主要对话。它的记忆、自动化以及他人的请求都会汇集到这里' : ''}` } } })
+      if (a[0] === 'computer' && a[1] === 'click') { clicked = true; return JSON.stringify({ ok: true, result: { action: { verified: true } } }) }
       return base(e, a, s)
     }
   })
-  await worker.request('regia.aggiorna')
+  const quadro = await worker.request('regia.aggiorna')
+  assert.equal(quadro.bot.find((b: any) => b.id === BOTS.atlas.id)?.chatTabs, undefined)
+  host.respond('workspace.readContext', { workspaceId: 'folder:atlas-hub', branch: '', displayName: 'Atlas', terminals: [] })
 
+  const tabs = await worker.request('regia.chatTabs', { bot: BOTS.atlas.id })
+  assert.deepEqual(tabs.tabs?.map((t: any) => t.id), [CHAT_ID])
   const esito = await worker.request('regia.apri', { percorso: null, terminale: null, server: 'hub', bot: BOTS.atlas.id, chat: CHAT_ID })
-  assert.deepEqual(esito, { aperto: true, come: 'scheda' })
-  assert.deepEqual(scritture, [['bot', 'chats', 'open', `--chat=${CHAT_ID}`, '--bot=Atlas', '--focus', '--environment', 'hub', '--json']])
-  assert.equal(host.callsOf('workspace.open').length, 0)
+  assert.deepEqual(esito, { aperto: true, come: 'scheda', motivo: 'Opened Atlas on hub; Clicked the exact chat tab and Orca focused it; the selected state is not exposed, so verify the visible chat.' })
+  assert.equal(host.callsOf('workspace.open').length, 1)
+  assert.equal(scritture.length, 0)
+  locked = true
+  const blocked = await worker.request('regia.apri', { percorso: null, terminale: null, server: 'hub', bot: BOTS.atlas.id, chat: CHAT_ID })
+  assert.equal(blocked.aperto, true)
+  assert.match(blocked.motivo, /screen is locked/)
 })
 
 test('Usage worker handlers read history summaries, reject bad local reads and return empty matches safely', async () => {

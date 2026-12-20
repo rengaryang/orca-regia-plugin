@@ -96,6 +96,8 @@ let timerMosse = 0
 const ultimo = { vista: '', fonti: '', schede: '', piede: '', tabellone: '', prova: '' }
 let sceltaChat = null
 let menuChat = null
+let richiestaChat = 0
+const chatRemoteApprese = new Map()
 // I numeri del tabellone all'ultimo disegno: quando uno cambia, per un attimo si accende.
 const contiPrima = new Map()
 let timerAvviso = 0
@@ -424,6 +426,10 @@ async function carica(nome = 'regia.quadro') {
   try {
     const prima = quadro
     quadro = await api.plugin.request(nome)
+    for (const bot of quadro?.bot ?? []) {
+      const nota = chatRemoteApprese.get(bot.id)
+      if (bot.server?.via && !bot.chatTabs && nota?.server === bot.server.via && Date.now() - nota.quando < 30_000) bot.chatTabs = nota.tabs
+    }
     animazioni(quadro)
     muovi(prima, quadro)
     scelte.esiti = esitiVivi(scelte.esiti, quadro)
@@ -846,7 +852,7 @@ async function copiaEApri(d, voce, q, o, chiave, el = null, os = undefined) {
     scelte.esiti = { ...scelte.esiti, [chiave]: { o, ...(os ? { os } : {}), stato: 'aperta', copiata } }
     disegna()
   }
-  if (d.chatScelta && apriSceltaChat(el, d.ripiego || '')) return
+  if (d.chatScelta && await apriSceltaChat(el, d.ripiego || '')) return
   if (d.apri) await apriInOrca(d)
   else if (d.vai) vai(d.vai)
 }
@@ -1376,7 +1382,7 @@ document.addEventListener('click', async (evento) => {
       disegna()
     }
   } else if ('chatScelta' in d) {
-    if (!apriSceltaChat(el)) {
+    if (!await apriSceltaChat(el)) {
       if (d.apri) {
         disegna()
         await apriInOrca(d)
@@ -1608,7 +1614,7 @@ document.addEventListener('keydown', (evento) => {
     const trigger = evento.target.closest('[data-chat-scelta]')
     if (trigger) {
       evento.preventDefault()
-      apriSceltaChat(trigger)
+      void apriSceltaChat(trigger)
       return
     }
   }
@@ -1651,6 +1657,7 @@ function mostraFumetto(el) {
 }
 const conInfo = (bersaglio) => (bersaglio instanceof Element ? bersaglio.closest('[data-info]') : null)
 document.addEventListener('pointermove', (evento) => {
+  if (sceltaChat) return void nascondiFumetto()
   if (evento.pointerType === 'touch') return
   const el = conInfo(evento.target)
   if (!el) return void (sotto && !sotto.matches(':focus-visible') && nascondiFumetto())
@@ -1659,6 +1666,7 @@ document.addEventListener('pointermove', (evento) => {
 })
 document.addEventListener('pointerleave', nascondiFumetto)
 document.addEventListener('focusin', (evento) => {
+  if (sceltaChat) return void nascondiFumetto()
   const el = conInfo(evento.target)
   if (!el || !el.matches(':focus-visible')) return
   mostraFumetto(el)
@@ -1667,10 +1675,16 @@ document.addEventListener('focusin', (evento) => {
 })
 document.addEventListener('focusout', nascondiFumetto)
 addEventListener('scroll', () => {
-  chiudiSceltaChat()
+  if (sceltaChat && !sceltaChat.pending) {
+    const r = sceltaChat.trigger?.getBoundingClientRect()
+    if (!r || r.bottom < 0 || r.top > innerHeight) chiudiSceltaChat()
+    else posizionaSceltaChat(sceltaChat.trigger)
+  }
   nascondiFumetto()
 }, { passive: true })
-addEventListener('resize', () => chiudiSceltaChat())
+addEventListener('resize', () => {
+  if (sceltaChat && !sceltaChat.pending) posizionaSceltaChat(sceltaChat.trigger)
+})
 
 // ---------- la scelta della scheda chat di un bot ----------
 menuChat = document.createElement('div')
@@ -1725,6 +1739,7 @@ function riempiSceltaChat(bot) {
 function posizionaSceltaChat(trigger) {
   if (!trigger || !trigger.isConnected) return
   const r = trigger.getBoundingClientRect()
+  if (r.width === 0 || r.height === 0) return
   const l = menuChat.offsetWidth
   const a = menuChat.offsetHeight
   const sinistra = Math.max(4, Math.min(r.left, innerWidth - l - 4))
@@ -1735,18 +1750,36 @@ function posizionaSceltaChat(trigger) {
   menuChat.style.top = alto + 'px'
 }
 
-function apriSceltaChat(trigger, ripiegoForzato = '') {
+async function apriSceltaChat(trigger, ripiegoForzato = '') {
   if (!(trigger instanceof Element) || !menuChat) return false
   const id = trigger.dataset.chatScelta || ''
   if (!id) return false
-  const trovato = triggerChatPer(id, trigger, trigger.dataset.k || '')
+  let trovato = triggerChatPer(id, trigger, trigger.dataset.k || '')
   if (!trovato) return false
   if (sceltaChat && !menuChat.hidden && sceltaChat.trigger === trovato) {
     chiudiSceltaChat({ focusTrigger: true })
     return true
   }
-  const bot = botDiScelta(id)
-  if (!bot || !V.haSceltaChat(bot)) return false
+  let bot = botDiScelta(id)
+  if (!bot) return false
+  if (!V.haSceltaChat(bot)) {
+    if (!bot.server?.via) return false
+    const token = ++richiestaChat
+    sceltaChat = { botId: id, trigger: trovato, pending: true, vista }
+    let risultato
+    try { risultato = await api.plugin.request('regia.chatTabs', { bot: id }) }
+    catch (errore) { risultato = { ok: false, message: errore?.message || T.pannello.cannotOpen } }
+    if (token !== richiestaChat) return true
+    sceltaChat = null
+    if (!risultato?.ok) { avviso(risultato?.message || T.pannello.cannotOpen); return true }
+    bot = botDiScelta(id)
+    trovato = triggerChatPer(id, null, trigger.dataset.k || '')
+    if (!bot || !trovato) return true
+    bot.chatTabs = Array.isArray(risultato.tabs) ? risultato.tabs : []
+    chatRemoteApprese.set(id, { server: bot.server.via, tabs: bot.chatTabs, quando: Date.now() })
+    if (bot.chatTabs.length < 2) return false
+    if (bot.server) bot.server = { ...bot.server, vecchio: false }
+  }
   if (sceltaChat) chiudiSceltaChat()
   sceltaChat = { botId: id, trigger: trovato, ripiego: ripiegoForzato || trovato.dataset.ripiego || '', vista }
   trovato.setAttribute('aria-expanded', 'true')
@@ -1760,6 +1793,7 @@ function apriSceltaChat(trigger, ripiegoForzato = '') {
 }
 
 function chiudiSceltaChat({ focusTrigger = false } = {}) {
+  richiestaChat++
   if (!sceltaChat && (!menuChat || menuChat.hidden)) return
   const trigger = sceltaChat?.trigger
   if (trigger instanceof Element) trigger.setAttribute('aria-expanded', 'false')
@@ -1774,6 +1808,7 @@ function chiudiSceltaChat({ focusTrigger = false } = {}) {
 
 function aggiornaSceltaChat() {
   if (!sceltaChat || !menuChat) return
+  if (sceltaChat.pending) return
   const bot = botDiScelta(sceltaChat.botId)
   const dentro = menuChat.contains(document.activeElement)
   if (!bot || !V.haSceltaChat(bot) || sceltaChat.vista !== vista) {

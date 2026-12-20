@@ -3,6 +3,7 @@
 import { assert, test } from 'orca/testing'
 import { HOME } from '../demo/demo.mjs'
 import { argomentiApriChatBot, argomentiDi } from './fonti'
+import { exactTab, focusChatOnMac } from './chatFocus'
 import { componi, normaCli } from './norma'
 import { NEUTRE } from './opzioni'
 
@@ -91,6 +92,51 @@ test('open chat tabs come only from listed agents in the bot home, Home first an
   assert.equal('chatTabs' in senzaBot, false)
 })
 
+test('paired host structured chat rows without activity.listed select only open sessions', () => {
+  const q = quadroChat(
+    [
+      { orcaSessionId: 'chat-home', address: 'orca_session_id:chat-home', structuredHostOwned: true, state: 'done', conversationName: 'Atlas' },
+      { orcaSessionId: 'chat-work', address: 'orca_session_id:chat-work', structuredHostOwned: true, parentPaneKey: 'peer:peerconv_example', state: 'working', taskTitle: 'Task', conversationName: 'Atlas' },
+      { orcaSessionId: 'terminal-old', address: 'term_old', state: 'done' }
+    ],
+    [
+      { id: 'chat-work', title: 'Monitoring', closed: false, home: false },
+      { id: 'chat-home', title: 'Home', closed: false, home: true },
+      { id: 'history-only', title: 'Earlier chat', closed: false, home: false }
+    ]
+  )
+  const bot = q.bot.find((b: any) => b.id === 'bot-atlas')
+  assert.deepEqual(bot.chatTabs, [
+    { id: 'chat-home', titolo: 'Home', home: true, stato: 'finito' },
+    { id: 'chat-work', titolo: 'Monitoring', home: false, stato: 'al lavoro' }
+  ])
+})
+
+test('restored remote chat with a real structured pane is a tab without host-owned or listed flags', () => {
+  const home = '00000000-0000-4000-8000-000000000001'
+  const restored = '00000000-0000-4000-8000-000000000002'
+  const pane = `structured-agent-session-${restored}:00000000-0000-4000-8000-000000000003`
+  const row = { orcaSessionId: restored, address: `orca_session_id:${restored}`, paneKey: pane, parentPaneKey: null, state: 'done', subagentObservation: 'unverifiable' }
+  const q = quadroChat(
+    [
+      { orcaSessionId: home, address: `orca_session_id:${home}`, structuredHostOwned: true, paneKey: `structured-agent-session-${home}:00000000-0000-4000-8000-000000000004`, state: 'done' },
+      row,
+      { ...row, orcaSessionId: '00000000-0000-4000-8000-000000000005', address: 'orca_session_id:00000000-0000-4000-8000-000000000005', paneKey: 'term_123' },
+      { ...row, orcaSessionId: '00000000-0000-4000-8000-000000000006', address: 'orca_session_id:00000000-0000-4000-8000-000000000006', paneKey: 'structured-agent-session-00000000-0000-4000-8000-000000000006:00000000-0000-4000-8000-000000000003', parentPaneKey: pane },
+      { ...row, orcaSessionId: '00000000-0000-4000-8000-000000000007', address: 'orca_session_id:wrong', paneKey: 'structured-agent-session-00000000-0000-4000-8000-000000000007:00000000-0000-4000-8000-000000000003' }
+    ],
+    [
+      { id: restored, title: 'Monitoring', closed: false, home: false },
+      { id: home, title: 'Home', closed: false, home: true },
+      { id: '00000000-0000-4000-8000-000000000008', title: 'Historical but closed false', closed: false, home: false }
+    ]
+  )
+  assert.deepEqual(q.bot.find((b: any) => b.id === 'bot-atlas')?.chatTabs, [
+    { id: home, titolo: 'Home', home: true, stato: 'finito' },
+    { id: restored, titolo: 'Monitoring', home: false, stato: 'finito' }
+  ])
+})
+
 test('the panel offers a chooser only for a bot with more than one open tab and keeps direct targets unchanged', async () => {
   const V = await import('../panel/viste.js')
   const q = quadroChat(
@@ -105,6 +151,7 @@ test('the panel offers a chooser only for a bot with more than one open tab and 
   )
   const bot = q.bot.find((b: any) => b.id === 'bot-atlas')
   assert.equal(V.haSceltaChat(bot), true)
+  assert.equal(V.haSceltaChat({ ...bot, server: { ...bot.server, vecchio: true } }), false)
   assert.equal(V.azScegliChat(bot), ' data-chat-scelta="bot-atlas" aria-haspopup="menu" aria-expanded="false"')
   assert.deepEqual(V.bersaglioChat(bot, 'chat-other'), { percorso: null, terminale: null, server: 'hub', bot: 'bot-atlas', chat: 'chat-other' })
   assert.deepEqual(V.chatDi(bot), { percorso: '/home/demo-server/.orca/bots/atlas', terminale: null, server: 'hub', bot: 'bot-atlas' })
@@ -121,6 +168,36 @@ test('the panel offers a chooser only for a bot with more than one open tab and 
   const uno = quadroChat([{ orcaSessionId: 'chat-home', state: 'done', activity: { listed: true, title: 'Home' } }], [{ id: 'chat-home', title: 'Home', home: true }])
   const botUno = uno.bot.find((b: any) => b.id === 'bot-atlas')
   assert.equal(V.haSceltaChat(botUno), false)
-  assert.equal(V.azScegliChat(botUno), '')
-  assert.equal(V.panoramica(uno, NOW, {}).includes('data-chat-scelta'), false)
+  assert.equal(V.azScegliChat(botUno), ' data-chat-scelta="bot-atlas" aria-haspopup="menu" aria-expanded="false"')
+  assert.equal(V.panoramica(uno, NOW, {}).includes('data-chat-scelta="bot-atlas"'), true)
+})
+
+test('Mac tab matching uses one exact accessible title and refuses duplicate titles', async () => {
+  assert.equal(exactTab('1 sortable 主聊天\n2 sortable Monitoring', 'Home', true).tab?.index, 1)
+  assert.equal(exactTab('1 sortable Monitoring\n2 sortable Monitoring', 'Monitoring').tab, undefined)
+  const localizedTree = '2 of 471 elements match "sortable"; showing them with their ancestors.\n\t985 sortable 主聊天, 主聊天：bot 的主要对话。它的记忆、自动化以及他人的请求都会汇集到这里\n\t986 sortable Improve monitoring dashboard, 支线聊天：与此 bot 讨论另一个话题'
+  const localizedTitle = 'Improve monitoring dashboard'
+  assert.equal(exactTab(localizedTree, 'Home', true).tab?.index, 985)
+  assert.equal(exactTab(localizedTree, localizedTitle).tab?.index, 986)
+  assert.equal(exactTab(localizedTree + '\n\t987 sortable ' + localizedTitle + ', 支线聊天：与此 bot 讨论另一个话题', localizedTitle).tab, undefined)
+  let selected = false
+  const commands: string[][] = []
+  const run = async (args: string[]) => {
+    commands.push(args)
+    if (args[1] === 'list-windows') return { ok: true, result: { windows: [{ id: 17, app: { bundleId: 'com.stablyai.orca' } }] } }
+    if (args[1] === 'click') { selected = true; return { ok: true } }
+    return { ok: true, result: { snapshot: { treeText: `0 window Orca\n1 container hub Atlas\n2 sortable 主聊天\n3 sortable Monitoring${selected ? ' (selected)' : ''}` } } }
+  }
+  assert.deepEqual(await focusChatOnMac(run, { title: 'Monitoring', home: false, server: 'hub', bot: 'Atlas' }), { focused: true })
+  assert.equal(commands.filter((a) => a[1] === 'click').length, 1)
+  assert.equal(commands.find((a) => a[1] === 'click')?.includes('3'), true)
+
+  let reads = 0
+  const realRun = async (args: string[]) => {
+    if (args[1] === 'list-windows') return { ok: true, result: { windows: [{ id: 17, app: { bundleId: 'com.stablyai.orca' } }] } }
+    if (args[1] === 'click') { assert.equal(args[args.indexOf('--element-index') + 1], '985'); return { ok: true } }
+    reads++
+    return { ok: true, result: { snapshot: { treeText: reads === 1 ? 'No elements match "sortable".' : localizedTree + '\nThe focused UI element is 985 sortable 主聊天, 主聊天：bot 的主要对话。它的记忆、自动化以及他人的请求都会汇集到这里' } } }
+  }
+  assert.deepEqual(await focusChatOnMac(realRun, { title: 'Home', home: true, server: 'hub', bot: 'Atlas' }), { focused: false, clicked: true, message: 'Clicked the exact chat tab and Orca focused it; the selected state is not exposed, so verify the visible chat.' })
 })
