@@ -487,7 +487,7 @@ function vai(dove) {
   return true
 }
 
-async function apriBersaglio(bersaglio, ripiego = '') {
+async function apriBersaglio(bersaglio, ripiego = '', { navigaAlRipiego = true } = {}) {
   let esito
   try {
     esito = await api.plugin.request('regia.apri', bersaglio)
@@ -499,7 +499,7 @@ async function apriBersaglio(bersaglio, ripiego = '') {
     return
   }
   // Orca non lo trova: se l'elemento ha un ripiego (la scheda del bot qui nel pannello) si va lì.
-  if (ripiego && vai(ripiego)) avviso(T.pannello.openChatFallback)
+  if (navigaAlRipiego && ripiego && vai(ripiego)) avviso(T.pannello.openChatFallback)
   else avviso(esito.motivo || T.pannello.cannotOpen)
 }
 
@@ -1115,9 +1115,9 @@ document.addEventListener('click', async (evento) => {
   if ('chatTab' in d) {
     const bot = sceltaChat ? botDiScelta(sceltaChat.botId) : null
     const tab = bot?.chatTabs?.find((t) => t.id === d.chatTab)
-    const ripiego = sceltaChat?.ripiego || (bot ? 'bot:' + bot.nome : '')
     chiudiSceltaChat()
-    if (bot && tab) await apriBersaglio(V.bersaglioChat(bot, tab.id), ripiego)
+    // Un tab scelto per id non deve trasformare un errore transitorio in uno scroll alla scheda del bot.
+    if (bot && tab) await apriBersaglio(V.bersaglioChat(bot, tab.id), '', { navigaAlRipiego: false })
     return
   } else if ('spawnedPulisci' in d) {
     apriSpawnedConferma(d)
