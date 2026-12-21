@@ -428,7 +428,9 @@ async function carica(nome = 'regia.quadro') {
     quadro = await api.plugin.request(nome)
     for (const bot of quadro?.bot ?? []) {
       const nota = chatRemoteApprese.get(bot.id)
-      if (bot.server?.via && !bot.chatTabs && nota?.server === bot.server.via && Date.now() - nota.quando < 30_000) bot.chatTabs = nota.tabs
+      if (!bot.server?.via) continue
+      if (Array.isArray(bot.chatTabs) && bot.chatTabs.length) chatRemoteApprese.set(bot.id, { server: bot.server.via, tabs: bot.chatTabs, quando: Date.now() })
+      else if (!bot.chatTabs && nota?.server === bot.server.via && Date.now() - nota.quando < 30_000) bot.chatTabs = nota.tabs
     }
     animazioni(quadro)
     muovi(prima, quadro)
@@ -1764,19 +1766,26 @@ async function apriSceltaChat(trigger, ripiegoForzato = '') {
   if (!bot) return false
   if (!V.haSceltaChat(bot)) {
     if (!bot.server?.via) return false
-    const token = ++richiestaChat
-    sceltaChat = { botId: id, trigger: trovato, pending: true, vista }
-    let risultato
-    try { risultato = await api.plugin.request('regia.chatTabs', { bot: id }) }
-    catch (errore) { risultato = { ok: false, message: errore?.message || T.pannello.cannotOpen } }
-    if (token !== richiestaChat) return true
-    sceltaChat = null
-    if (!risultato?.ok) { avviso(risultato?.message || T.pannello.cannotOpen); return true }
-    bot = botDiScelta(id)
-    trovato = triggerChatPer(id, null, trigger.dataset.k || '')
-    if (!bot || !trovato) return true
-    bot.chatTabs = Array.isArray(risultato.tabs) ? risultato.tabs : []
-    chatRemoteApprese.set(id, { server: bot.server.via, tabs: bot.chatTabs, quando: Date.now() })
+    const nota = chatRemoteApprese.get(id)
+    if (nota?.server === bot.server.via && Date.now() - nota.quando < 30_000) {
+      richiestaChat++
+      if (sceltaChat?.pending) sceltaChat = null
+      bot.chatTabs = Array.isArray(nota.tabs) ? nota.tabs : []
+    } else {
+      const token = ++richiestaChat
+      sceltaChat = { botId: id, trigger: trovato, pending: true, vista }
+      let risultato
+      try { risultato = await api.plugin.request('regia.chatTabs', { bot: id }) }
+      catch (errore) { risultato = { ok: false, message: errore?.message || T.pannello.cannotOpen } }
+      if (token !== richiestaChat) return true
+      sceltaChat = null
+      if (!risultato?.ok) { avviso(risultato?.message || T.pannello.cannotOpen); return true }
+      bot = botDiScelta(id)
+      trovato = triggerChatPer(id, null, trigger.dataset.k || '')
+      if (!bot || !trovato) return true
+      bot.chatTabs = Array.isArray(risultato.tabs) ? risultato.tabs : []
+      chatRemoteApprese.set(id, { server: bot.server.via, tabs: bot.chatTabs, quando: Date.now() })
+    }
     if (bot.chatTabs.length < 2) return false
     if (bot.server) bot.server = { ...bot.server, vecchio: false }
   }
