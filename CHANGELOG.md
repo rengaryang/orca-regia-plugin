@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.4 — 2026-12-21
+
+### Fixed
+
+- **Faster remote bot switching.** Opening a paired bot's chat no longer repeats slow remote reads. The worker now fetches `worktree ps` and `bot chats` in parallel, reuses that click-scoped result for the following tab open or the single-tab fallback, and refreshes once when the requested tab is missing from the cached list. The panel reuses its cached tab list for repeat clicks, avoiding redundant round trips while still verifying the workspace and active tab.
+
 ## 0.13.3 — 2026-12-20
 
 ### Fixed

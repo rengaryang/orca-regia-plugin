@@ -3,7 +3,7 @@
 // deduplicate, Doctor e barra di stato.
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import { BOTS, HOME, demoCli, demoHomes } from '../demo/demo.mjs'
-import { avvia, deactivate } from './worker'
+import { avvia, CACHE_CLIC_MS, deactivate } from './worker'
 import type { Dipendenze } from './fonti'
 
 const NOW = Date.UTC(2026, 5, 10, 12, 0, 0)
@@ -360,6 +360,8 @@ test('regia.apri with a chat opens that exact tab through the explicit write com
 test('remote chat click reads the bot home with paired servers off, opens it, then clicks the exact localized Mac tab', async () => {
   const fx = fixture()
   let locked = false
+  let worktreeReads = 0
+  let chatReads = 0
   const { worker, host, scritture } = await monta(fx, {}, {}, (dip) => {
     const base = dip.lancia
     let clicked = false
@@ -369,8 +371,14 @@ test('remote chat click reads the bot home with paired servers off, opens it, th
         res.result.bots = res.result.bots.map((b: any) => (b.id === BOTS.atlas.id ? { ...b, server: { name: 'hub', on: 'hub' } } : b))
         return JSON.stringify(res)
       }
-      if (a.join(' ') === 'worktree ps --limit 300 --environment hub --json') return JSON.stringify({ ok: true, result: { worktrees: [{ worktreeId: 'folder:atlas-hub', repo: 'Bots', bot: 'Atlas', botHome: true, agents: [{ orcaSessionId: CHAT_ID, address: `orca_session_id:${CHAT_ID}`, structuredHostOwned: true, state: 'done' }] }] } })
-      if (a.join(' ') === 'bot chats --bot Atlas --all --environment hub --json') return JSON.stringify({ ok: true, result: { chats: [{ id: CHAT_ID, title: 'Home', home: true }] } })
+      if (a.join(' ') === 'worktree ps --limit 300 --environment hub --json') {
+        worktreeReads++
+        return JSON.stringify({ ok: true, result: { worktrees: [{ worktreeId: 'folder:atlas-hub', repo: 'Bots', bot: 'Atlas', botHome: true, agents: [{ orcaSessionId: CHAT_ID, address: `orca_session_id:${CHAT_ID}`, structuredHostOwned: true, state: 'done' }] }] } })
+      }
+      if (a.join(' ') === 'bot chats --bot Atlas --all --environment hub --json') {
+        chatReads++
+        return JSON.stringify({ ok: true, result: { chats: [{ id: CHAT_ID, title: 'Home', home: true }] } })
+      }
       if (a[0] === 'computer' && a[1] === 'list-windows') return locked ? JSON.stringify({ ok: false, error: { code: 'screen_locked', message: 'The Mac screen is locked.' } }) : JSON.stringify({ ok: true, result: { windows: [{ id: 17, app: { bundleId: 'com.stablyai.orca' }, isMinimized: false }] } })
       if (a[0] === 'computer' && a[1] === 'get-app-state') return JSON.stringify({ ok: true, result: { snapshot: { treeText: `0 window Orca\n1 container hub Atlas\n985 sortable 主聊天, 主聊天：bot 的主要对话。它的记忆、自动化以及他人的请求都会汇集到这里${clicked ? '\nThe focused UI element is 985 sortable 主聊天, 主聊天：bot 的主要对话。它的记忆、自动化以及他人的请求都会汇集到这里' : ''}` } } })
       if (a[0] === 'computer' && a[1] === 'click') { clicked = true; return JSON.stringify({ ok: true, result: { action: { verified: true } } }) }
@@ -387,10 +395,137 @@ test('remote chat click reads the bot home with paired servers off, opens it, th
   assert.deepEqual(esito, { aperto: true, come: 'scheda', motivo: 'Opened Atlas on hub; Clicked the exact chat tab and Orca focused it; the selected state is not exposed, so verify the visible chat.' })
   assert.equal(host.callsOf('workspace.open').length, 1)
   assert.equal(scritture.length, 0)
+  assert.equal(worktreeReads, 1, 'the tab choice and the click share one worktree ps')
+  assert.equal(chatReads, 1, 'the tab choice and the click share one bot chats')
   locked = true
   const blocked = await worker.request('regia.apri', { percorso: null, terminale: null, server: 'hub', bot: BOTS.atlas.id, chat: CHAT_ID })
   assert.equal(blocked.aperto, true)
   assert.match(blocked.motivo, /screen is locked/)
+  assert.equal(worktreeReads, 1, 'a repeated click within the cache window does not reread the paired server')
+  assert.equal(chatReads, 1)
+})
+
+test('remote chatTabs starts worktree ps and bot chats in parallel', async () => {
+  const fx = fixture()
+  const started: string[] = []
+  let release = () => {}
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const { worker } = await monta(fx, {}, {}, (dip) => {
+    const base = dip.lancia
+    dip.lancia = async (e, a, s) => {
+      if (a[0] === 'bot' && a[1] === 'list' && !a.includes('--environment')) {
+        const res = JSON.parse(await base(e, a, s))
+        res.result.bots = res.result.bots.map((b: any) => (b.id === BOTS.atlas.id ? { ...b, server: { name: 'hub', on: 'hub' } } : b))
+        return JSON.stringify(res)
+      }
+      if (a.join(' ') === 'worktree ps --limit 300 --environment hub --json') {
+        started.push('worktree')
+        await gate
+        return JSON.stringify({ ok: true, result: { worktrees: [{ worktreeId: 'folder:atlas-hub', repo: 'Bots', bot: 'Atlas', botHome: true, agents: [{ orcaSessionId: CHAT_ID, address: `orca_session_id:${CHAT_ID}`, structuredHostOwned: true, state: 'done' }] }] } })
+      }
+      if (a.join(' ') === 'bot chats --bot Atlas --all --environment hub --json') {
+        started.push('chats')
+        await gate
+        return JSON.stringify({ ok: true, result: { chats: [{ id: CHAT_ID, title: 'Home', home: true }] } })
+      }
+      return base(e, a, s)
+    }
+  })
+  await worker.request('regia.aggiorna')
+  const pending = worker.request('regia.chatTabs', { bot: BOTS.atlas.id })
+  for (let i = 0; i < 80 && started.length < 2; i++) await new Promise((resolve) => setTimeout(resolve, 1))
+  assert.deepEqual(started.slice().sort(), ['chats', 'worktree'], 'both remote reads are in flight before either answers')
+  release()
+  const tabs = await pending
+  assert.deepEqual(tabs.tabs?.map((t: any) => t.id), [CHAT_ID])
+})
+
+test('a one-tab remote bot reuses its cached tabs and its one worktree ps on the following click', async () => {
+  const fx = fixture()
+  let worktreeReads = 0
+  let chatReads = 0
+  let ora = NOW
+  const { worker, host } = await monta(fx, {}, {}, (dip) => {
+    const base = dip.lancia
+    dip.adesso = () => ora
+    dip.lancia = async (e, a, s) => {
+      if (a[0] === 'bot' && a[1] === 'list' && !a.includes('--environment')) {
+        const res = JSON.parse(await base(e, a, s))
+        res.result.bots = res.result.bots.map((b: any) => (b.id === BOTS.atlas.id ? { ...b, server: { name: 'hub', on: 'hub' } } : b))
+        return JSON.stringify(res)
+      }
+      if (a.join(' ') === 'worktree ps --limit 300 --environment hub --json') {
+        worktreeReads++
+        return JSON.stringify({ ok: true, result: { worktrees: [{ worktreeId: 'folder:atlas-hub', path: '/Users/demo/.orca/bots/Atlas', repo: 'Bots', bot: 'Atlas', displayName: 'Atlas', botHome: true, agents: [{ orcaSessionId: CHAT_ID, address: `orca_session_id:${CHAT_ID}`, structuredHostOwned: true, state: 'done' }] }] } })
+      }
+      if (a.join(' ') === 'bot chats --bot Atlas --all --environment hub --json') {
+        chatReads++
+        return JSON.stringify({ ok: true, result: { chats: [{ id: CHAT_ID, title: 'Home', home: true }] } })
+      }
+      return base(e, a, s)
+    }
+  })
+  await worker.request('regia.aggiorna')
+  const primo = await worker.request('regia.chatTabs', { bot: BOTS.atlas.id })
+  const secondo = await worker.request('regia.chatTabs', { bot: BOTS.atlas.id })
+  assert.deepEqual(primo.tabs?.map((t: any) => t.id), [CHAT_ID])
+  assert.deepEqual(secondo.tabs?.map((t: any) => t.id), [CHAT_ID])
+  const esito = await worker.request('regia.apri', { percorso: null, terminale: null, server: 'hub', bot: BOTS.atlas.id })
+  assert.deepEqual(esito, { aperto: true, come: 'scheda' })
+  assert.deepEqual(host.callsOf('workspace.open').at(-1), { workspaceId: 'folder:atlas-hub' })
+  assert.equal(worktreeReads, 1, 'repeated chatTabs and the one-tab fallback share the same worktree ps')
+  assert.equal(chatReads, 1)
+  ora += CACHE_CLIC_MS + 1
+  await worker.request('regia.chatTabs', { bot: BOTS.atlas.id })
+  assert.equal(worktreeReads, 2, 'the next click after the cache window reads fresh tabs')
+  assert.equal(chatReads, 2)
+})
+
+test('a cached remote tab list refreshes once when the requested chat is not in it', async () => {
+  const CHAT2 = 'c0000000-0000-4000-8000-000000000002'
+  const fx = fixture()
+  let current = CHAT_ID
+  let worktreeReads = 0
+  let chatReads = 0
+  const { worker, host } = await monta(fx, {}, {}, (dip) => {
+    const base = dip.lancia
+    let clicked = false
+    dip.lancia = async (e, a, s) => {
+      if (a[0] === 'bot' && a[1] === 'list' && !a.includes('--environment')) {
+        const res = JSON.parse(await base(e, a, s))
+        res.result.bots = res.result.bots.map((b: any) => (b.id === BOTS.atlas.id ? { ...b, server: { name: 'hub', on: 'hub' } } : b))
+        return JSON.stringify(res)
+      }
+      if (a.join(' ') === 'worktree ps --limit 300 --environment hub --json') {
+        worktreeReads++
+        return JSON.stringify({ ok: true, result: { worktrees: [{ worktreeId: 'folder:atlas-hub', repo: 'Bots', bot: 'Atlas', botHome: true, agents: [{ orcaSessionId: current, address: `orca_session_id:${current}`, structuredHostOwned: true, state: 'done' }] }] } })
+      }
+      if (a.join(' ') === 'bot chats --bot Atlas --all --environment hub --json') {
+        chatReads++
+        return JSON.stringify({ ok: true, result: { chats: [{ id: current, title: 'Home', home: true }] } })
+      }
+      if (a[0] === 'computer' && a[1] === 'list-windows') return JSON.stringify({ ok: true, result: { windows: [{ id: 17, app: { bundleId: 'com.stablyai.orca' }, isMinimized: false }] } })
+      if (a[0] === 'computer' && a[1] === 'get-app-state') return JSON.stringify({ ok: true, result: { snapshot: { treeText: `0 window Orca\n985 sortable 主聊天${clicked ? '\nThe focused UI element is 985 sortable 主聊天' : ''}` } } })
+      if (a[0] === 'computer' && a[1] === 'click') { clicked = true; return JSON.stringify({ ok: true, result: { action: { verified: true } } }) }
+      return base(e, a, s)
+    }
+  })
+  await worker.request('regia.aggiorna')
+  host.respond('workspace.readContext', { workspaceId: 'folder:atlas-hub', branch: '', displayName: 'Atlas', terminals: [] })
+  const tabs = await worker.request('regia.chatTabs', { bot: BOTS.atlas.id })
+  assert.deepEqual(tabs.tabs?.map((t: any) => t.id), [CHAT_ID])
+
+  current = CHAT2
+  const esito = await worker.request('regia.apri', { percorso: null, terminale: null, server: 'hub', bot: BOTS.atlas.id, chat: CHAT2 })
+  assert.equal(esito.aperto, true)
+  assert.equal(host.callsOf('workspace.open').length, 1)
+  assert.equal(worktreeReads, 2, 'a chat missing from cache refreshes the paired server once')
+  assert.equal(chatReads, 2)
+
+  const stantio = await worker.request('regia.apri', { percorso: null, terminale: null, server: 'hub', bot: BOTS.atlas.id, chat: CHAT_ID })
+  assert.deepEqual(stantio, { aperto: false, motivo: 'This chat is no longer an open tab on the paired server: refresh.' })
+  assert.equal(worktreeReads, 3, 'a refreshed list still missing the chat does not loop')
+  assert.equal(host.callsOf('workspace.open').length, 1)
 })
 
 test('Usage worker handlers read history summaries, reject bad local reads and return empty matches safely', async () => {

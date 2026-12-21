@@ -10,7 +10,7 @@
 // I server Orca abbinati si leggono solo se nel menu «Paired servers» del pannello se ne sceglie uno, o tutti. Quello
 // che riguarda un bot di un server (la domanda riletta, la scelta mandata, la scheda aperta) va a quel server, o niente.
 import type { OrcaWorkerApi } from 'orca/worker'
-import { argomentiApriChatBot, argomentiChatBot, argomentiChiudiTerminale, argomentiDi, argomentiRilasciaOperaio, argomentiSemplice, CASE_BOT, comandiARotazione, dipendenzeVere, eseguibileBuono, espandi, FILE_DI_CASA, ID_BOT, ID_TERMINALE, leggiCliAGiri, leggiFoto, leggiFotoDeiServer, leggiItem, leggiMotore, leggiRegistro, leggiSandbox, leggiSchedeDi, mandaScelta, memoriaCli, memoriaDeposito, SANDBOX, FORSE, type Dipendenze, type Presa } from './fonti'
+import { argomentiApriChatBot, argomentiChatBot, argomentiChiudiTerminale, argomentiDi, argomentiRilasciaOperaio, argomentiSemplice, CASE_BOT, comandiARotazione, dipendenzeVere, eseguibileBuono, espandi, FILE_DI_CASA, ID_BOT, ID_TERMINALE, leggiCliAGiri, leggiFoto, leggiFotoDeiServer, leggiItem, leggiMotore, leggiRegistro, leggiSandbox, leggiSchedeDi, mandaScelta, memoriaCli, memoriaDeposito, RIPROVA_SERVER_MS, SANDBOX, FORSE, type Dipendenze, type Presa } from './fonti'
 import { attesaNuove, botScelteDa, chatDiGruppo, chatTabsDellaCasa, chiaveScelta, DI_CHI_CHIEDE, componi, corto, destinoScelte, fotoDi, messaggioScelta, NOME_SERVER, normaCli, normaDomanda, normaMotore, normaSandbox, orchestratoreTra, proveFinite, quesitiDi, richiestaScelta, schedaPer, schedeApribili, cartellaDi, scelteVive, serverDi, serverLetto, serverSceltoDa, testoAvviso, voceBarra, type FotoBot, type ParteCli } from './norma'
 import { RUNS_HIDDEN_KEY, chiaveMessaggioNascosto, normalizzaMessaggiNascosti } from './osa'
 import { LOCAL_HOST } from './revisione'
@@ -47,6 +47,8 @@ const PANNELLO_VIVO_MS = 15_000
 const DOPO_EVENTO_MS = 400
 /** Mai due giri più vicini di così, nemmeno sotto una raffica di eventi. */
 const MINIMO_TRA_GIRI_MS = 1000
+/** Quanto resta buono un clic già letto: `regia.chatTabs` e il clic che segue condividono la stessa lettura. */
+export const CACHE_CLIC_MS = 10_000
 
 /** Dove restano le scelte già mandate, nello storage del plugin: un pannello riaperto o un worker ripartito non le rimanda. */
 const CHIAVE_INVIATE = 'scelte.inviate'
@@ -70,6 +72,7 @@ const CHIAVE_MODELLI = 'modelli.preferenze'
 const TUTTI_I_SERVER: ServerScelto = { via: '*', nome: '' }
 /** Come finisce, col registro condiviso, il motivo di un invio che forse è arrivato. */
 const FORSE_E_BASTA = 'Check the chat: the choice may have reached it. The Regia will not send it again for this question: if it is not there, answer there.'
+type SchedeChat = { ok: boolean; tabs?: ReturnType<typeof chatTabsDellaCasa>; homeId?: string; server?: string; botName?: string; message?: string }
 
 let ferma: (() => void) | null = null
 
@@ -116,6 +119,12 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
   // La scelta del menu «Paired servers»: undefined finché non si è letto lo storage, null se è spento.
   let serverScelto: ServerScelto | null | undefined
   const inVolo = new Map<string, Promise<EsitoScelta>>()
+  // Un clic su un bot di un server abbinato legge le schede e le chat una volta sola: `regia.chatTabs` e
+  // `regia.apri` condividono la lettura, e due clic ravvicinati non rileggono lo stesso server.
+  const schedeClic = new Map<string, { quando: number; righe: any[] }>()
+  const schedeClicInVolo = new Map<string, Promise<any[] | null>>()
+  const chatClic = new Map<string, { quando: number; server: string; valore: SchedeChat }>()
+  const chatClicInVolo = new Map<string, Promise<SchedeChat>>()
   // Il registro delle scelte condiviso con altri processi che le mandano, se c'è.
   const registro = dip.registro?.(dip.casa)
   // Se le scelte dello storage ci sono già entrate, e le domande (o le scelte) che erano aperte all'ultimo giro
@@ -846,24 +855,74 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     return aggiorna()
   }
 
+  /** Una lettura di `worktree ps` per server, riusata dal clic successivo e condivisa se è già in volo. */
+  async function schedeDelServer(server: string, forza = false, percorsoOrca?: string): Promise<any[] | null> {
+    if (memoria.muti[server] !== undefined && dip.adesso() - memoria.muti[server] < RIPROVA_SERVER_MS) return null
+    if (!forza) {
+      const nota = schedeClic.get(server)
+      if (nota && dip.adesso() - nota.quando < CACHE_CLIC_MS) return nota.righe
+    }
+    const volo = schedeClicInVolo.get(server)
+    if (volo) return volo
+    const lettura = (async () => {
+      const righe = await leggiSchedeDi(dip, percorsoOrca ?? (await leggiImpostazioni()).orca, memoria, server)
+      if (righe && righe.length) schedeClic.set(server, { quando: dip.adesso(), righe })
+      else if (forza) schedeClic.delete(server)
+      return righe
+    })()
+    schedeClicInVolo.set(server, lettura)
+    try { return await lettura } finally { schedeClicInVolo.delete(server) }
+  }
+
+  function schedeChatInCache(id: string, server: string): boolean {
+    const nota = chatClic.get(id)
+    return Boolean(nota && nota.server === server && dip.adesso() - nota.quando < CACHE_CLIC_MS)
+  }
+
   /** Un clic su un bot remoto legge solo le sue schede e i titoli, anche con «Paired servers: off». */
-  async function schedeChatRemote(chiesta: unknown): Promise<{ ok: boolean; tabs?: ReturnType<typeof chatTabsDellaCasa>; homeId?: string; server?: string; botName?: string; message?: string }> {
+  async function schedeChatRemote(chiesta: unknown, opzioni: { forza?: boolean } = {}): Promise<SchedeChat> {
     const id = typeof (chiesta as any)?.bot === 'string' ? (chiesta as any).bot : ''
     const rigaBot = ID_BOT.test(id) ? memoria.grezza?.bots?.find((b: any) => String(b?.id) === id) : null
     const server = rigaBot ? serverDi(rigaBot)?.via : null
     const nome = typeof rigaBot?.name === 'string' ? rigaBot.name : ''
     if (!server || !nome) return { ok: false, message: 'This paired bot is not in the latest bot list: refresh.' }
-    const righe = await leggiSchedeDi(dip, (await leggiImpostazioni()).orca, memoria, server)
-    if (!righe) return { ok: false, message: `The paired server ${server} is not answering.` }
-    const casa = righe.find((w: any) => w?.botHome === true && w?.repo === 'Bots' && w?.bot === nome)
-    if (!casa) return { ok: false, message: `Cannot find ${nome}'s home on ${server}.` }
-    let chats: any[] = []
-    try {
-      const exe = eseguibileBuono(dip, (await leggiImpostazioni()).orca, memoria)
-      const dati = JSON.parse(await dip.lancia(exe, argomentiChatBot(nome, server), 20_000))
-      if (dati?.ok && Array.isArray(dati.result?.chats)) chats = dati.result.chats
-    } catch { /* The open pane IDs remain usable when titles cannot be read. */ }
-    return { ok: true, tabs: chatTabsDellaCasa(casa, chats, dip.casa), homeId: String(casa.worktreeId ?? ''), server, botName: nome }
+    const forza = opzioni.forza === true
+    if (!forza) {
+      const nota = chatClic.get(id)
+      if (nota && nota.server === server && dip.adesso() - nota.quando < CACHE_CLIC_MS) return nota.valore
+    } else {
+      chatClic.delete(id)
+    }
+    const volo = chatClicInVolo.get(id)
+    if (volo) return volo
+    const lettura = (async (): Promise<SchedeChat> => {
+      if (memoria.muti[server] !== undefined && dip.adesso() - memoria.muti[server] < RIPROVA_SERVER_MS) {
+        return { ok: false, message: `The paired server ${server} is not answering.` }
+      }
+      const impostazioni = await leggiImpostazioni()
+      // `worktree ps` e `bot chats` sono indipendenti: partono insieme e il clic paga un solo giro di rete.
+      const righeP = schedeDelServer(server, forza, impostazioni.orca)
+      const chatsP = (async () => {
+        try {
+          const exe = eseguibileBuono(dip, impostazioni.orca, memoria)
+          const dati = JSON.parse(await dip.lancia(exe, argomentiChatBot(nome, server), 20_000))
+          return dati?.ok && Array.isArray(dati.result?.chats) ? dati.result.chats : []
+        } catch {
+          // The open pane IDs remain usable when titles cannot be read.
+          return []
+        }
+      })()
+      const righe = await righeP
+      if (!righe) return { ok: false, message: `The paired server ${server} is not answering.` }
+      const casa = righe.find((w: any) => w?.botHome === true && w?.repo === 'Bots' && w?.bot === nome)
+      if (!casa) return { ok: false, message: `Cannot find ${nome}'s home on ${server}.` }
+      const chats = await chatsP
+      const valore: SchedeChat = { ok: true, tabs: chatTabsDellaCasa(casa, chats, dip.casa), homeId: String(casa.worktreeId ?? ''), server, botName: nome }
+      chatClic.set(id, { quando: dip.adesso(), server, valore })
+      return valore
+    })()
+    chatClicInVolo.set(id, lettura)
+    try { return await lettura } finally { chatClicInVolo.delete(id) }
   }
 
   async function apri(b: Bersaglio): Promise<{ aperto: boolean; come?: 'terminale' | 'scheda'; motivo?: string }> {
@@ -888,9 +947,15 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
       if (typeof b.chat !== 'string' || !b.chat.trim() || !nomeBot) return nonTrovato
       try {
         if (server) {
-          const found = await schedeChatRemote({ bot: idBot })
+          const daCache = schedeChatInCache(idBot, server)
+          let found = await schedeChatRemote({ bot: idBot })
           if (!found.ok || !found.homeId || found.server !== server) return { aperto: false, motivo: found.message || 'The paired bot workspace could not be verified.' }
-          const tab = found.tabs?.find((t) => t.id === b.chat)
+          let tab = found.tabs?.find((t) => t.id === b.chat)
+          if (!tab && daCache) {
+            found = await schedeChatRemote({ bot: idBot }, { forza: true })
+            if (!found.ok || !found.homeId || found.server !== server) return { aperto: false, motivo: found.message || 'The paired bot workspace could not be verified.' }
+            tab = found.tabs?.find((t) => t.id === b.chat)
+          }
           if (!tab) return { aperto: false, motivo: 'This chat is no longer an open tab on the paired server: refresh.' }
           await orca.host.call('workspace.open', { workspaceId: found.homeId })
           const focusedWorkspace = await orca.host.call('workspace.readContext', {})
@@ -951,7 +1016,7 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
       let lette = false
       const leggi = async (): Promise<boolean> => {
         lette = true
-        const righe = await leggiSchedeDi(dip, (await leggiImpostazioni()).orca, memoria, server)
+        const righe = await schedeDelServer(server)
         if (righe) grezze = righe
         return Boolean(righe)
       }
