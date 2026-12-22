@@ -55,7 +55,7 @@ test('open chat tabs come only from listed agents in the bot home, Home first an
     [
       { orcaSessionId: 'chat-old', address: 'orca_session_id:chat-old', state: 'done', activity: { listed: false, title: 'Old chat' } },
       { orcaSessionId: 'chat-other', address: 'orca_session_id:chat-other', state: 'done', activity: { listed: true, status: 'waiting', title: 'Activity title' } },
-      { orcaSessionId: 'chat-child', address: 'orca_session_id:chat-child', state: 'working', activity: { listed: true, childOf: 'parent' } },
+      { orcaSessionId: 'chat-child', address: 'orca_session_id:chat-child', state: 'working', displayName: 'Child display title', taskTitle: 'Child task title', activity: { listed: true, childOf: 'parent' } },
       { orcaSessionId: 'chat-folded', address: 'orca_session_id:chat-folded', state: 'working', activity: { listed: true, foldedChild: true } },
       { address: 'orca_session_id:chat-addr', conversationName: 'Conversation title', state: 'done', activity: { listed: true, status: 'done' } },
       { orcaSessionId: 'chat-home', address: 'orca_session_id:chat-home', state: 'done', activity: { listed: true, status: 'working', title: 'Activity Home' } }
@@ -82,9 +82,10 @@ test('open chat tabs come only from listed agents in the bot home, Home first an
   assert.deepEqual(bot.chatTabs, [
     { id: 'chat-home', titolo: 'Home', home: true, stato: 'al lavoro' },
     { id: 'chat-other', titolo: 'Other title from chats', home: false, stato: 'aspetta te' },
+    { id: 'chat-child', titolo: 'Child display title', home: false, stato: 'al lavoro' },
     { id: 'chat-addr', titolo: 'Conversation title', home: false, stato: 'finito' }
   ])
-  assert.equal(bot.chatTabs.some((t: any) => t.id === 'chat-old' || t.id === 'chat-child' || t.id === 'chat-folded' || t.id === 'chat-row'), false)
+  assert.equal(bot.chatTabs.some((t: any) => t.id === 'chat-old' || t.id === 'chat-folded' || t.id === 'chat-row'), false)
 
   const senzaTab = quadroChat([{ orcaSessionId: 'chat-old', state: 'done', activity: { listed: false } }])
   const senzaBot = senzaTab.bot.find((b: any) => b.id === 'bot-atlas')
@@ -106,10 +107,71 @@ test('paired host structured chat rows without activity.listed select only open 
     ]
   )
   const bot = q.bot.find((b: any) => b.id === 'bot-atlas')
+  assert.ok(bot)
   assert.deepEqual(bot.chatTabs, [
     { id: 'chat-home', titolo: 'Home', home: true, stato: 'finito' },
     { id: 'chat-work', titolo: 'Monitoring', home: false, stato: 'al lavoro' }
   ])
+})
+
+test('a homelab-like bot home includes its open side chat and matches the exact side-chat title', async () => {
+  const V = await import('../panel/viste.js')
+  const HOME_ID = '9515e5f7-d15d-4290-bf18-41aa3eda8632'
+  const CHILD_ID = '33b6ea88-766f-46fa-af4a-9c3391c6a0b6'
+  const CHILD_TITLE = '部署小竹子权限分离版，实机旧报告只读验收'
+  const q = quadroChat(
+    [
+      {
+        orcaSessionId: CHILD_ID,
+        address: `orca_session_id:${CHILD_ID}`,
+        paneKey: `structured-agent-session-${CHILD_ID}:6923628c-3e94-46ce-a022-0f531e5d91d8`,
+        parentPaneKey: `structured-agent-session-${HOME_ID}:58652828-336e-43b9-ad93-709ac78549c4`,
+        structuredHostOwned: true,
+        state: 'working',
+        displayName: CHILD_TITLE,
+        taskTitle: CHILD_TITLE,
+        conversationName: 'Atlas',
+        activity: { listed: true, status: 'working', title: 'Atlas', childOf: `structured-agent-session-${HOME_ID}:58652828-336e-43b9-ad93-709ac78549c4` }
+      },
+      {
+        orcaSessionId: HOME_ID,
+        address: `orca_session_id:${HOME_ID}`,
+        paneKey: `structured-agent-session-${HOME_ID}:58652828-336e-43b9-ad93-709ac78549c4`,
+        parentPaneKey: null,
+        structuredHostOwned: true,
+        state: 'done',
+        conversationName: 'Atlas',
+        activity: { listed: true, status: 'done', title: 'Atlas' }
+      }
+    ],
+    [{ id: HOME_ID, title: 'Home', closed: false, home: true }]
+  )
+  const bot = q.bot.find((b: any) => b.id === 'bot-atlas')
+  assert.ok(bot)
+  assert.deepEqual(bot.chatTabs, [
+    { id: HOME_ID, titolo: 'Home', home: true, stato: 'finito' },
+    { id: CHILD_ID, titolo: CHILD_TITLE, home: false, stato: 'al lavoro' }
+  ])
+  assert.equal(bot.chatTabs.length, 2)
+  assert.equal(V.haSceltaChat(bot), true)
+  assert.deepEqual(V.bersaglioChat(bot, CHILD_ID), { percorso: null, terminale: null, server: 'hub', bot: 'bot-atlas', chat: CHILD_ID })
+
+  const treeFor = (selected: boolean) => `2 of 471 elements match "sortable"; showing them with their ancestors.\n\t985 sortable 主聊天, 主聊天：bot 的主要对话。它的记忆、自动化以及他人的请求都会汇集到这里\n\t986 sortable ${CHILD_TITLE}${selected ? ' (selected)' : ''}, 支线聊天：与此 bot 讨论另一个话题`
+  const tab = bot.chatTabs.find((t: any) => t.id === CHILD_ID)
+  assert.ok(tab)
+  assert.equal(exactTab(treeFor(false), tab.titolo).tab?.index, 986)
+  let selected = false
+  const commands: string[][] = []
+  const run = async (args: string[]) => {
+    commands.push(args)
+    if (args[1] === 'list-windows') return { ok: true, result: { windows: [{ id: 17, app: { bundleId: 'com.stablyai.orca' } }] } }
+    if (args[1] === 'click') { selected = true; return { ok: true } }
+    return { ok: true, result: { snapshot: { treeText: treeFor(selected) } } }
+  }
+  assert.deepEqual(await focusChatOnMac(run, { title: tab.titolo, home: tab.home, server: 'hub', bot: 'Atlas' }), { focused: true })
+  assert.equal(commands.filter((a) => a[1] === 'click').length, 1)
+  const click = commands.find((a) => a[1] === 'click')
+  assert.equal(click?.[click.indexOf('--element-index') + 1], '986')
 })
 
 test('restored remote chat with a real structured pane is a tab without host-owned or listed flags', () => {
