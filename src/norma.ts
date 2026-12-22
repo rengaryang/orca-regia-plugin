@@ -729,7 +729,7 @@ export function chatTabsDellaCasa(rigaCasa: Grezzo, chat: Grezzo[], casa = ''): 
   const viste = new Set<string>()
   return ((rigaCasa?.agents ?? []) as Grezzo[])
     .filter((a) => {
-      if (a?.activity?.childOf || a?.activity?.foldedChild === true) return false
+      if (a?.activity?.foldedChild === true) return false
       if (a?.activity?.listed === true || a?.structuredHostOwned === true) return true
       const id = typeof a?.orcaSessionId === 'string' ? a.orcaSessionId : ''
       const pane = typeof a?.paneKey === 'string' ? a.paneKey : ''
@@ -746,7 +746,7 @@ export function chatTabsDellaCasa(rigaCasa: Grezzo, chat: Grezzo[], casa = ''): 
       if (!id) return null
       const riga = chat.find((c) => String(c?.id ?? '') === id)
       const home = riga?.home === true || (chatHome ? String(chatHome.id) === id : false)
-      const titolo = home ? 'Home' : corto(String(riga?.title ?? a.activity?.title ?? a.conversationName ?? 'Chat'), 90, casa)
+      const titolo = home ? 'Home' : corto(String(riga?.title ?? a.displayName ?? a.taskTitle ?? a.activity?.title ?? a.conversationName ?? 'Chat'), 90, casa)
       return { id, titolo, home, stato: statoAgente(a.activity?.status ?? a.state) }
     })
     .filter((x): x is NonNullable<typeof x> => Boolean(x))

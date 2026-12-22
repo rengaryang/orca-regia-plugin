@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.5 — 2026-12-22
+
+### Fixed
+
+- **Side chats in the bot chooser.** Open `childOf` side chats (`foldedChild` children stay hidden) now appear as chat tabs in Regia's bot chooser and use the Orca tab title from `displayName`/`taskTitle`, so the Mac tab match can select them; Home stays first.
+
 ## 0.13.4 — 2026-12-21
 
 ### Fixed
