@@ -1607,7 +1607,7 @@ document.addEventListener('keydown', (evento) => {
         ? 0
         : evento.key === 'End'
           ? voci.length - 1
-          : (Math.max(i, 0) + (evento.key === 'ArrowDown' ? 1 : -1) + voci.length) % voci.length
+          : ((i < 0 && evento.key === 'ArrowUp' ? 0 : i) + (evento.key === 'ArrowDown' ? 1 : -1) + voci.length) % voci.length
       voci[prossimo].focus({ preventScroll: true })
       return
     }
@@ -1616,7 +1616,10 @@ document.addEventListener('keydown', (evento) => {
     const trigger = evento.target.closest('[data-chat-scelta]')
     if (trigger) {
       evento.preventDefault()
-      void apriSceltaChat(trigger)
+      const ultimo = evento.key === 'ArrowUp'
+      void apriSceltaChat(trigger).then(() => {
+        if (document.activeElement === menuChat) (ultimo ? menuChat.lastElementChild : menuChat.firstElementChild)?.focus({ preventScroll: true })
+      })
       return
     }
   }
@@ -1691,6 +1694,7 @@ addEventListener('resize', () => {
 // ---------- la scelta della scheda chat di un bot ----------
 menuChat = document.createElement('div')
 menuChat.className = 'chat-scelta'
+menuChat.tabIndex = -1
 menuChat.setAttribute('role', 'menu')
 menuChat.hidden = true
 document.body.append(menuChat)
@@ -1700,9 +1704,11 @@ function botDiScelta(id) {
 }
 
 function triggerChatPer(id, preferito = null, chiave = '') {
-  if (preferito instanceof Element && preferito.isConnected && preferito.dataset.chatScelta === id) return preferito
-  const tutti = [...document.querySelectorAll('[data-chat-scelta]')].filter((el) => el.dataset.chatScelta === id)
-  return (chiave && tutti.find((el) => el.dataset.k === chiave)) || (preferito instanceof Element && preferito.isConnected ? preferito : null) || tutti[0] || null
+  // Il grafico stretto e quello largo condividono la chiave. Solo uno ha geometria.
+  const visibile = (el) => el instanceof Element && el.dataset.chatScelta === id && el.getClientRects().length > 0
+  if (visibile(preferito)) return preferito
+  const tutti = [...document.querySelectorAll('[data-chat-scelta]')].filter(visibile)
+  return (chiave && tutti.find((el) => el.dataset.k === chiave)) || tutti[0] || null
 }
 
 function riempiSceltaChat(bot) {
@@ -1796,8 +1802,8 @@ async function apriSceltaChat(trigger, ripiegoForzato = '') {
   riempiSceltaChat(bot)
   menuChat.hidden = false
   posizionaSceltaChat(trovato)
-  const voci = [...menuChat.querySelectorAll('[role="menuitem"]')]
-  if (voci.length) voci[0].focus({ preventScroll: true })
+  // Il primo elemento è Home. Non attivarlo con un Invio ripetuto sul nodo.
+  menuChat.focus({ preventScroll: true })
   return true
 }
 
@@ -1829,6 +1835,7 @@ function aggiornaSceltaChat() {
     chiudiSceltaChat({ focusTrigger: dentro })
     return
   }
+  if (sceltaChat.trigger !== trovato) sceltaChat.trigger?.setAttribute('aria-expanded', 'false')
   sceltaChat.trigger = trovato
   trovato.setAttribute('aria-expanded', 'true')
   const attivo = dentro ? document.activeElement?.dataset?.chatTab || '' : ''
@@ -1836,8 +1843,8 @@ function aggiornaSceltaChat() {
   posizionaSceltaChat(trovato)
   if (cambiato && dentro) {
     const voci = [...menuChat.querySelectorAll('[role="menuitem"]')]
-    const scelta = (attivo && voci.find((v) => v.dataset.chatTab === attivo)) || voci[0]
-    scelta?.focus({ preventScroll: true })
+    const scelta = (attivo && voci.find((v) => v.dataset.chatTab === attivo)) || menuChat
+    scelta.focus({ preventScroll: true })
   }
 }
 

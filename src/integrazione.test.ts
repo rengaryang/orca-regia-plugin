@@ -393,7 +393,7 @@ test('remote chat click reads the bot home with paired servers off, opens it, th
   assert.deepEqual(tabs.tabs?.map((t: any) => t.id), [CHAT_ID])
   const esito = await worker.request('regia.apri', { percorso: null, terminale: null, server: 'hub', bot: BOTS.atlas.id, chat: CHAT_ID })
   assert.deepEqual(esito, { aperto: true, come: 'scheda', motivo: 'Opened Atlas on hub; Clicked the exact chat tab and Orca focused it; the selected state is not exposed, so verify the visible chat.' })
-  assert.equal(host.callsOf('workspace.open').length, 1)
+  assert.equal(host.callsOf('workspace.open').length, 0, 'do not reopen the already active bot home')
   assert.equal(scritture.length, 0)
   assert.equal(worktreeReads, 1, 'the tab choice and the click share one worktree ps')
   assert.equal(chatReads, 1, 'the tab choice and the click share one bot chats')
@@ -403,6 +403,11 @@ test('remote chat click reads the bot home with paired servers off, opens it, th
   assert.match(blocked.motivo, /screen is locked/)
   assert.equal(worktreeReads, 1, 'a repeated click within the cache window does not reread the paired server')
   assert.equal(chatReads, 1)
+  host.respond('workspace.readContext', { workspaceId: 'other', branch: '', displayName: 'Other', terminals: [] })
+  const missed = await worker.request('regia.apri', { server: 'hub', bot: BOTS.atlas.id, chat: CHAT_ID })
+  assert.equal(host.callsOf('workspace.open').length, 1)
+  assert.equal(missed.aperto, false)
+  assert.match(missed.motivo, /no tab was clicked/)
 })
 
 test('remote chatTabs starts worktree ps and bot chats in parallel', async () => {
@@ -518,14 +523,14 @@ test('a cached remote tab list refreshes once when the requested chat is not in 
   current = CHAT2
   const esito = await worker.request('regia.apri', { percorso: null, terminale: null, server: 'hub', bot: BOTS.atlas.id, chat: CHAT2 })
   assert.equal(esito.aperto, true)
-  assert.equal(host.callsOf('workspace.open').length, 1)
+  assert.equal(host.callsOf('workspace.open').length, 0, 'do not reopen the already active bot home')
   assert.equal(worktreeReads, 2, 'a chat missing from cache refreshes the paired server once')
   assert.equal(chatReads, 2)
 
   const stantio = await worker.request('regia.apri', { percorso: null, terminale: null, server: 'hub', bot: BOTS.atlas.id, chat: CHAT_ID })
   assert.deepEqual(stantio, { aperto: false, motivo: 'This chat is no longer an open tab on the paired server: refresh.' })
   assert.equal(worktreeReads, 3, 'a refreshed list still missing the chat does not loop')
-  assert.equal(host.callsOf('workspace.open').length, 1)
+  assert.equal(host.callsOf('workspace.open').length, 0, 'do not reopen the already active bot home')
 })
 
 test('Usage worker handlers read history summaries, reject bad local reads and return empty matches safely', async () => {

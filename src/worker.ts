@@ -957,17 +957,26 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
             tab = found.tabs?.find((t) => t.id === b.chat)
           }
           if (!tab) return { aperto: false, motivo: 'This chat is no longer an open tab on the paired server: refresh.' }
-          await orca.host.call('workspace.open', { workspaceId: found.homeId })
-          const focusedWorkspace = await orca.host.call('workspace.readContext', {})
+          // Riaprire la casa già attiva può riportare il bot alla chat principale.
+          let focusedWorkspace = await orca.host.call('workspace.readContext', {})
+          if (focusedWorkspace?.workspaceId !== found.homeId) {
+            await orca.host.call('workspace.open', { workspaceId: found.homeId })
+            for (let attempt = 0; attempt < 8; attempt++) {
+              if (attempt) await new Promise(resolve => setTimeout(resolve, 100))
+              focusedWorkspace = await orca.host.call('workspace.readContext', {})
+              if (focusedWorkspace?.workspaceId === found.homeId) break
+            }
+          }
           if (focusedWorkspace?.workspaceId !== found.homeId) return { aperto: false, motivo: 'Orca did not confirm the paired bot workspace; no tab was clicked.' }
           const exe = eseguibileBuono(dip, (await leggiImpostazioni()).orca, memoria)
           const run = async (args: string[]): Promise<any> => {
+            if (args[1] === 'click' && (await orca.host.call('workspace.readContext', {}))?.workspaceId !== found.homeId) throw new Error('Workspace changed before tab selection.')
             const data = JSON.parse(await dip.lancia(exe, args, 15_000))
             if (!data?.ok) throw new Error(String(data?.error?.message ?? data?.error?.code ?? 'Orca computer refused'))
             return data
           }
           let focused: Awaited<ReturnType<typeof focusChatOnMac>>
-          try { focused = await focusChatOnMac(run, { title: tab.titolo, home: tab.home, server, bot: found.botName || nomeBot }) }
+          try { focused = await focusChatOnMac(run, { title: tab.titolo, home: tab.home, server, bot: found.botName || nomeBot, soleSide: !tab.home && found.tabs?.length === 2 && found.tabs.some(t => t.home) }) }
           catch (e) { return { aperto: true, come: 'scheda', motivo: `Opened ${nomeBot} on ${server}; ${messaggio(e)}` } }
           return focused.focused ? { aperto: true, come: 'scheda' } : { aperto: true, come: 'scheda', motivo: `Opened ${nomeBot} on ${server}; ${focused.message || 'select the chat tab there.'}` }
         }

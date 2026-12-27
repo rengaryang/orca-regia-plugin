@@ -3,7 +3,7 @@
 import { assert, test } from 'orca/testing'
 import { HOME } from '../demo/demo.mjs'
 import { argomentiApriChatBot, argomentiDi } from './fonti'
-import { exactTab, focusChatOnMac } from './chatFocus'
+import { exactTab, focusChatOnMac, soleSideTab } from './chatFocus'
 import { componi, normaCli } from './norma'
 import { NEUTRE } from './opzioni'
 
@@ -262,4 +262,26 @@ test('Mac tab matching uses one exact accessible title and refuses duplicate tit
     return { ok: true, result: { snapshot: { treeText: reads === 1 ? 'No elements match "sortable".' : localizedTree + '\nThe focused UI element is 985 sortable 主聊天, 主聊天：bot 的主要对话。它的记忆、自动化以及他人的请求都会汇集到这里' } } }
   }
   assert.deepEqual(await focusChatOnMac(realRun, { title: 'Home', home: true, server: 'hub', bot: 'Atlas' }), { focused: false, clicked: true, message: 'Clicked the exact chat tab and Orca focused it; the selected state is not exposed, so verify the visible chat.' })
+})
+
+test('restored paired chat with a generic title requires one stable, labelled side and Home', async () => {
+  const home = '1 sortable 主聊天, 主聊天：bot'
+  const side = '2 sortable Renamed, 支线聊天：bot'
+  const tree = [home, side].join('\n')
+  assert.equal(soleSideTab(tree)?.index, 2)
+  for (const other of [side, home, tree + '\n3 sortable Other, 支线聊天：bot', home + '\n2 sortable Other', home + '\n2 sortable Home, 支线聊天：bot']) {
+    assert.equal(soleSideTab(other), undefined)
+  }
+  for (const variant of ['unique', 'multiple', 'changed', 'specific']) {
+    const clicks: string[] = []
+    let reads = 0
+    const run = async (args: string[]) => {
+      if (args[1] === 'list-windows') return { result: { windows: [{ id: 1, app: { bundleId: 'com.stablyai.orca' } }] } }
+      if (args[1] === 'click') { clicks.push(args[args.indexOf('--element-index') + 1]); return { ok: true } }
+      reads++
+      return { result: { snapshot: { treeText: variant === 'changed' && reads >= 3 ? tree.replace('Renamed', 'Different') : tree } } }
+    }
+    await focusChatOnMac(run, { server: 'hub', bot: 'Atlas', home: false, title: variant === 'specific' ? 'Missing' : 'Atlas', soleSide: variant !== 'multiple' })
+    assert.deepEqual(clicks, variant === 'unique' ? ['2'] : [])
+  }
 })

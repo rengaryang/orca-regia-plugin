@@ -25,7 +25,15 @@ export function exactTab(tree: string, title: string, home = false): { tab?: Tab
   return { tab: found[0] }
 }
 
-export async function focusChatOnMac(run: Run, input: { title: string; home: boolean; server: string; bot: string }): Promise<{ focused: boolean; clicked?: boolean; message?: string }> {
+export function soleSideTab(tree: string): Tab | undefined {
+  const tabs = tabsIn(tree)
+  if (tabs.length !== 2 || !exactTab(tree, '', true).tab) return
+  const sides = tabs.filter(t => tree.split('\n').some(line =>
+    line.trim().startsWith(t.index + ' sortable ') && /,\s*支线聊天：/.test(line)))
+  if (sides.length === 1 && !['Home', '主聊天'].includes(sides[0].label)) return sides[0]
+}
+
+export async function focusChatOnMac(run: Run, input: { title: string; home: boolean; server: string; bot: string; soleSide?: boolean }): Promise<{ focused: boolean; clicked?: boolean; message?: string }> {
   const listed = await run(['computer', 'list-windows', '--app', 'com.stablyai.orca', '--json'])
   const windows = listed?.result?.windows?.filter((w: any) => w?.app?.bundleId === 'com.stablyai.orca' && !w.isMinimized && Number.isSafeInteger(w.id)) ?? []
   if (windows.length !== 1) return { focused: false, message: 'Cannot identify one Orca window for this chat.' }
@@ -42,13 +50,23 @@ export async function focusChatOnMac(run: Run, input: { title: string; home: boo
     tree = String(before?.result?.snapshot?.treeText ?? '')
     found = exactTab(tree, input.title, input.home)
   }
+  // A restored remote session may carry only the bot name. Require the same
+  // unique Home + side pair on two snapshots, with explicit Orca role labels.
+  if (!found.tab && input.soleSide && !input.home && input.title === input.bot) {
+    const side = soleSideTab(tree)
+    if (side) {
+      const again = await run(args)
+      const fresh = soleSideTab(String(again?.result?.snapshot?.treeText ?? ''))
+      if (fresh?.label === side.label) found = { tab: fresh }
+    }
+  }
   if (!found.tab) return { focused: false, message: found.reason }
   if (found.tab.selected) return { focused: true }
   const clicked = await run(['computer', 'click', '--app', 'com.stablyai.orca', '--window-id', windowId, '--element-index', String(found.tab.index), '--no-screenshot', '--json'])
   if (!clicked?.ok) return { focused: false, message: String(clicked?.error?.message ?? 'Orca could not click the tab.') }
   const after = await run(args)
   const afterTree = String(after?.result?.snapshot?.treeText ?? '')
-  const current = exactTab(afterTree, input.title, input.home)
+  const current = exactTab(afterTree, found.tab.label, input.home)
   if (current.tab?.selected) return { focused: true }
   const focusLine = /The focused UI element is\s+\d+\s+(?:sortable|tab)\s+(.+)/i.exec(afterTree)?.[1]
   const focusedLabel = focusLine ? tabName(focusLine) : ''
