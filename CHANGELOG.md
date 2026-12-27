@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.6 — 2026-12-27
+
+### Fixed
+
+- **Bot chat menus.** The chooser stays anchored to the visible bot node after a refresh or a paired-server lookup. Opening it focuses the menu so a repeated Enter does not select Home. Use the arrow keys to choose a chat or click it directly.
+- **Paired chat switching.** Regia reuses the active workspace, waits for a workspace switch to finish and checks the workspace again before clicking a tab. When a restored chat reports only the bot name, Regia can match a single labelled side chat beside Home if two consecutive views agree.
+
 ## 0.13.5 — 2026-12-22
 
 ### Fixed
